@@ -1,0 +1,34 @@
+# Environment variables and secrets
+.env
+
+# Python virtual environment
+.venv/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+
+# Local database
+data/*.duckdb
+data/*.wal
+
+# Logs
+logs/
+modelling/logs/
+
+# dbt generated files
+modelling/target/
+modelling/dbt_packages/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+# Environment variables and secrets
+.env
+
+# Python virtual environment
+.venv/
+
+# Local dbt configuration
+modelling/profiles.yml
+modelling/.user.yml

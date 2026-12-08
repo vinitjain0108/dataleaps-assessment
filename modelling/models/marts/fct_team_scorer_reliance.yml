@@ -1,0 +1,39 @@
+
+version: 2
+
+models:
+  - name: fct_team_scorer_reliance
+    description: >
+      Calculates the percentage of each team's league goals
+      scored by players in the competition's top 10 scorers.
+
+    columns:
+      - name: competition_id
+        description: Competition code.
+        data_tests:
+          - not_null
+
+      - name: season
+        description: Season start year.
+        data_tests:
+          - not_null
+
+      - name: team_id
+        description: Unique team identifier.
+        data_tests:
+          - not_null
+
+      - name: team_name
+        description: Team name.
+        data_tests:
+          - not_null
+
+      - name: goals_for
+        description: Total goals scored by the team.
+        data_tests:
+          - not_null
+
+      - name: scorer_reliance_percentage
+        description: Percentage of team goals scored by the competition's top 10 scorers.
+        data_tests:
+          - not_null
