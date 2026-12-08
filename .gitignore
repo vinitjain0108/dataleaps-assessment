@@ -30,5 +30,4 @@ Thumbs.db
 .venv/
 
 # Local dbt configuration
-modelling/profiles.yml
 modelling/.user.yml
