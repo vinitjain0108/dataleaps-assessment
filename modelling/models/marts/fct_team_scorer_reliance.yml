@@ -43,7 +43,3 @@ models:
         data_tests:
           - not_null
           - unique
-          - relationships:
-              arguments:
-                to: ref('stg_standings')
-                field: competition_season_team_key

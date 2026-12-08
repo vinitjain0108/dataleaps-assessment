@@ -5,7 +5,7 @@ Which teams are most reliant on their top scorers?
 This project answers that question for **La Liga (`PD`)**, **Premier League (`PL`)** and **Serie A (`SA`)** across the **2023** and **2024** seasons (2023/24 and 2024/25), using the [Football-Data.org API v4](https://www.football-data.org/documentation/quickstart).
 
 - **Ingestion:** Python (`requests`) loads raw API responses into DuckDB.
-- **Transformation:** dbt (`dbt-duckdb`) parses, models and tests the data.
+- **Transformation:** dbt (`dbt-duckdb`) parses, models, ranks and tests the data.
 
 ## Definitions
 
@@ -32,7 +32,8 @@ DuckDB  (data/football.duckdb)       -> raw_scorers, raw_standings
         v
 dbt staging       stg_scorers, stg_standings
 dbt intermediate  int_top_10_scorers, int_team_top_scorer_goals
-dbt mart          fct_team_scorer_reliance
+dbt marts         fct_team_scorer_reliance  -> one row per team / competition / season
+                  rpt_most_reliant_teams    -> teams ranked by reliance within each competition/season
 ```
 
 Raw responses are stored unparsed (one JSON document per competition and season), so models can be changed and re-run without calling the API again.
@@ -50,8 +51,8 @@ Raw responses are stored unparsed (one JSON document per competition and season)
 │   ├── models/
 │   │   ├── staging/            # sources.yml, stg_scorers, stg_standings
 │   │   ├── intermediate/       # int_top_10_scorers, int_team_top_scorer_goals
-│   │   └── marts/              # fct_team_scorer_reliance (+ .yml tests)
-│   ├── tests/                  # assert_scorer_reliance_valid.sql
+│   │   └── marts/              # fct_team_scorer_reliance (+ .yml), rpt_most_reliant_teams (+ .yml)
+│   ├── tests/                  # singular tests, see "Data quality tests"
 │   ├── profiles.yml            # DuckDB profile (path: ../data/football.duckdb)
 │   └── dbt_project.yml
 ├── data/                       # football.duckdb is created here (not committed)
@@ -146,7 +147,7 @@ dbt docs serve    --profiles-dir .
 
 ### 5. Look at the result
 
-The answer lives in `fct_team_scorer_reliance` (one row per team, competition and season). For example, the ten most reliant team-seasons:
+Back in the repository root, show the most reliant team in each competition and season:
 
 ```bash
 python -c "
@@ -155,31 +156,52 @@ con = duckdb.connect('data/football.duckdb', read_only=True)
 print(con.sql('''
     SELECT competition_id, season, team_name, goals_for,
            top_10_scorer_goals, scorer_reliance_percentage
-    FROM fct_team_scorer_reliance
-    ORDER BY scorer_reliance_percentage DESC
-    LIMIT 10
+    FROM rpt_most_reliant_teams
+    WHERE reliance_rank = 1
+    ORDER BY competition_id, season
 ''').df().to_string(index=False))
 "
 ```
+
+To see the ten most reliant team-seasons across all competitions, query `fct_team_scorer_reliance` and order by `scorer_reliance_percentage DESC LIMIT 10`.
 
 ## Data models
 
 | Model | Layer | Description |
 |---|---|---|
 | `stg_scorers` | staging | One row per scorer per competition/season, parsed from the raw JSON (player, team, goals, assists, matches). |
-| `stg_standings` | staging | One row per team per competition/season from the `TOTAL` / `REGULAR_SEASON` table (goals for/against, points, played). |
+| `stg_standings` | staging | One row per team per competition/season from the `TOTAL` / `REGULAR_SEASON` table (goals for/against, points, played). Adds `competition_season_team_key` (`<competition>-<season>-<team_id>`). |
 | `int_top_10_scorers` | intermediate | Ranks players by goals per competition/season with `RANK()` and keeps `scorer_rank <= 10`. |
 | `int_team_top_scorer_goals` | intermediate | Sums qualifying scorers' goals and counts them per team, competition and season. |
-| `fct_team_scorer_reliance` | mart | Joins team goals (standings) to top-scorer goals and computes `scorer_reliance_percentage`. Teams with no qualifying scorer get 0. |
+| `fct_team_scorer_reliance` | mart | Joins team goals (standings) to top-scorer goals and computes `scorer_reliance_percentage`. Teams with no qualifying scorer get 0. One row per team, competition and season (120 rows). Takes `competition_season_team_key` from staging. |
+| `rpt_most_reliant_teams` | mart | Ranks all teams by `scorer_reliance_percentage` within each competition/season (`reliance_rank`). Ties share a rank. Filter to `reliance_rank = 1` for the most reliant team in each. |
 
 Division by zero is guarded with `NULLIF`.
 
 ## Data quality tests
 
-`dbt test` runs 7 tests:
+`dbt test` runs 19 tests, all passing:
 
-- `not_null` on `competition_id`, `season`, `team_id`, `team_name`, `goals_for` and `scorer_reliance_percentage` in the mart.
-- A custom test, `assert_scorer_reliance_valid`, which fails if a team's top-scorer goals exceed its total goals, or if reliance falls outside 0-100%.
+**`fct_team_scorer_reliance` (8, defined in the model's `.yml`)**
+
+- `not_null` on `competition_id`, `season`, `team_id`, `team_name`, `goals_for`, `scorer_reliance_percentage` and `competition_season_team_key`.
+- `unique` on `competition_season_team_key`, so there is exactly one row per team, competition and season.
+
+**`rpt_most_reliant_teams` (7, defined in the model's `.yml`)**
+
+- `not_null` on `competition_id`, `season`, `reliance_rank`, `team_id` and `scorer_reliance_percentage`.
+- `accepted_values` on `competition_id` (`PL`, `PD`, `SA`) and `season` (`2023`, `2024`).
+
+**Singular tests (4, in `modelling/tests/`)**
+
+| Test | Fails when |
+|---|---|
+| `assert_20_teams_per_competition_season` | any of the six expected competition/season combinations does not have exactly 20 teams in the mart, including a combination that is missing entirely |
+| `assert_scorer_reliance_valid` | a team's top-scorer goals exceed its total goals, or reliance falls outside 0-100% |
+| `assert_top_scorer_teams_in_mart` | a team with top-scorer goals has no row in the mart for the same competition and season (guards the left join against silently dropping goals) |
+| `assert_rpt_rank_1_per_competition_season` | any expected competition/season has no rank-1 team in `rpt_most_reliant_teams`, or a rank below 1 exists |
+
+A dbt test passes when its query returns zero rows.
 
 ## Results
 
@@ -193,7 +215,7 @@ Most reliant team-seasons overall (top scorers' share of team league goals):
 | 4 | Premier League | 2024 | Wolverhampton Wanderers FC | 29 | 54 | 53.70% |
 | 5 | Serie A | 2024 | Atalanta BC | 40 | 78 | 51.28% |
 
-Most reliant team in each competition and season:
+Most reliant team in each competition and season (`rpt_most_reliant_teams`, `reliance_rank = 1`):
 
 | Competition | Season | Team | Reliance |
 |---|---:|---|---:|
@@ -213,14 +235,6 @@ Note that reliance is a *share*, not a measure of attacking quality. Teams that 
 - Team totals come from the standings `goalsFor` column. Standings can include own goals credited to a team, which do not appear in any player's scorer tally.
 - The scorers endpoint is requested with `limit=100`, which is more than enough to cover the top 10 plus ties.
 - Ties at the 10th-place cutoff are all included (see Definitions). Using `ROW_NUMBER()` with a tiebreaker, such as assists, would give exactly 10 per competition-season at the cost of an arbitrary choice.
+- `rpt_most_reliant_teams` ranks within each competition/season, not across all competitions. Cross-competition comparisons use `fct_team_scorer_reliance` directly.
 - Re-running ingestion overwrites the stored response for a competition/season, so no history of earlier fetches is kept.
 - API availability, rate limits and data completeness are outside this project's control.
-
-
-### Reporting model
-
-The `rpt_most_reliant_teams` model ranks teams by scorer reliance within each competition-season combination.
-
-It uses SQL `RANK()` to handle tied reliance percentages and identifies the teams with the highest reliance in each of the six competition-season combinations.
-
-The reporting model was validated against the final mart, with one top-ranked team identified for each competition-season.

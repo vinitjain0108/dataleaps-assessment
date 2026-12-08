@@ -7,11 +7,7 @@ WITH team_goals AS (
         team_id,
         team_name,
         goals_for,
-        CONCAT(
-            competition_id, '-',
-            CAST(season AS VARCHAR), '-',
-            CAST(team_id AS VARCHAR)
-        ) AS competition_season_team_key
+        competition_season_team_key
     FROM {{ ref('stg_standings') }}
 
 ),
