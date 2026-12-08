@@ -37,3 +37,13 @@ models:
         description: Percentage of team goals scored by the competition's top 10 scorers.
         data_tests:
           - not_null
+
+      - name: competition_season_team_key
+        description: Unique key for competition, season and team.
+        data_tests:
+          - not_null
+          - unique
+          - relationships:
+              arguments:
+                to: ref('stg_standings')
+                field: competition_season_team_key

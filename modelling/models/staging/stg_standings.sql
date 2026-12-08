@@ -31,6 +31,12 @@ standings AS (
             AS INTEGER
         ) AS team_id,
 
+        CONCAT(
+            source.competition_id, '-',
+            CAST(source.season AS VARCHAR), '-',
+            json_extract_string(team_row.value, '$.team.id')
+        ) AS competition_season_team_key,
+
         json_extract_string(
             team_row.value, '$.team.name'
         ) AS team_name,

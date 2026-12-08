@@ -6,7 +6,12 @@ WITH team_goals AS (
         season,
         team_id,
         team_name,
-        goals_for
+        goals_for,
+        CONCAT(
+            competition_id, '-',
+            CAST(season AS VARCHAR), '-',
+            CAST(team_id AS VARCHAR)
+        ) AS competition_season_team_key
     FROM {{ ref('stg_standings') }}
 
 ),
@@ -29,6 +34,7 @@ SELECT
     t.season,
     t.team_id,
     t.team_name,
+    t.competition_season_team_key,
     t.goals_for,
     COALESCE(s.top_10_scorer_goals, 0) AS top_10_scorer_goals,
     COALESCE(s.top_10_scorer_count, 0) AS top_10_scorer_count,
