@@ -1,78 +1,209 @@
 # Football Scorer Reliance Analysis
 
-Which teams are most reliant on their top scorers?
+**Dataleaps Data Engineering Assessment**
 
-This project answers that question for **La Liga (`PD`)**, **Premier League (`PL`)** and **Serie A (`SA`)** across the **2023** and **2024** seasons (2023/24 and 2024/25), using the [Football-Data.org API v4](https://www.football-data.org/documentation/quickstart).
+> **Question:** Which teams are most reliant on their top scorers?
 
-- **Ingestion:** Python (`requests`) loads raw API responses into DuckDB.
-- **Transformation:** dbt (`dbt-duckdb`) parses, models, ranks and tests the data.
+This project pulls league data from the [Football-Data.org API v4](https://www.football-data.org/), stores the raw API responses in a local DuckDB database, and uses dbt to turn them into a small star schema and a ranked report. It covers three competitions over two seasons:
 
-## Definitions
+| Competition | API code | Seasons (API value → season) |
+|---|---|---|
+| Premier League | `PL` | `2023` → 2023/24, `2024` → 2024/25 |
+| La Liga | `PD` | `2023` → 2023/24, `2024` → 2024/25 |
+| Serie A | `SA` | `2023` → 2023/24, `2024` → 2024/25 |
 
-- **Top scorers:** the top 10 goal scorers of each competition in each season. Ranking is done per competition and season.
-- **Reliance:** the percentage of a team's total league goals scored by its top scorers.
+**Stack:** Python 3.12 · `requests` · DuckDB · dbt-core 1.12 + dbt-duckdb · dbt_utils
 
-```text
-scorer_reliance_percentage = 100 * goals scored by the team's top-10 scorers / team total league goals
+---
+
+## Quick start: how to run the code
+
+From the repository root (the folder that contains `requirements.txt`):
+
+```bash
+# 1. Create and activate a virtual environment
+python -m venv .venv
+source .venv/bin/activate            # Windows PowerShell: .\.venv\Scripts\Activate.ps1
+
+# 2. Install dependencies
+pip install -r requirements.txt
+
+# 3. Add your API key
+cp .env.example .env                 # Windows PowerShell: Copy-Item .env.example .env
+#    then edit .env:  FOOTBALL_DATA_API_KEY=your_api_key_here
+
+# 4. Ingest the raw API data into data/football.duckdb (~1–2 minutes)
+python -m ingestion.main
+
+# 5. (Optional) Check that all 6 competition-seasons were loaded
+python -m ingestion.validate_ingestion
+
+# 6. Build the dbt models and run the tests
+cd modelling
+dbt deps --profiles-dir .            # installs dbt_utils (first run only)
+dbt build --profiles-dir .           # = dbt run + dbt test
 ```
 
-**Tie handling:** players are ranked with SQL `RANK()` on goals, so everyone tied at the 10th-place cutoff is included. A competition-season can therefore have more than 10 qualifying players (for example, the Premier League has 11 in both seasons).
+Then look at the answer:
 
-## Architecture
+```bash
+python -c "import duckdb; print(duckdb.connect('../data/football.duckdb', read_only=True).sql('SELECT competition_id, season, team_name, top_10_scorer_goals, goals_for, scorer_reliance_percentage FROM rpt_most_reliant_teams WHERE reliance_rank_in_competition = 1 ORDER BY 1, 2'))"
+```
+
+That's all you need. The rest of this README explains what each step does, how reliance is defined, the results, and how to troubleshoot.
+
+> **Important:** Run `python -m ingestion.*` from the **repository root**, and run `dbt` from inside **`modelling/`**. The dbt profile points to `../data/football.duckdb` with a relative path, so it only resolves from that folder.
+
+---
+
+## Results
+
+### Most reliant team in each competition-season
+
+| Competition | Season | Team | Top-10 scorer goals | Team league goals | Reliance |
+|---|---|---|---:|---:|---:|
+| La Liga | 2023/24 | Club Atlético de Madrid | 31 | 70 | 44.29% |
+| La Liga | 2024/25 | Club Atlético de Madrid | 37 | 68 | 54.41% |
+| Premier League | 2023/24 | Manchester City FC | 46 | 96 | 47.92% |
+| Premier League | 2024/25 | Brentford FC | 38 | 66 | **57.58%** |
+| Serie A | 2023/24 | FC Internazionale Milano | 50 | 89 | 56.18% |
+| Serie A | 2024/25 | Atalanta BC | 40 | 78 | 51.28% |
+
+**Headline:** Across all 120 team-seasons, **Brentford FC (Premier League 2024/25)** relied most on top scorers: **57.58%** of its 66 league goals came from players in that season's Premier League top-10 scorer list.
+
+### Top 5 team-seasons overall
+
+| Rank | Competition | Season | Team | Top-10 scorer goals | Team goals | Reliance |
+|---:|---|---|---|---:|---:|---:|
+| 1 | Premier League | 2024/25 | Brentford FC | 38 | 66 | 57.58% |
+| 2 | Serie A | 2023/24 | FC Internazionale Milano | 50 | 89 | 56.18% |
+| 3 | La Liga | 2024/25 | Club Atlético de Madrid | 37 | 68 | 54.41% |
+| 4 | Premier League | 2024/25 | Wolverhampton Wanderers FC | 29 | 54 | 53.70% |
+| 5 | Serie A | 2024/25 | Atalanta BC | 40 | 78 | 51.28% |
+
+
+
+### Competition-level view
+
+| Competition | Mean reliance (all team-seasons) | Highest observed |
+|---|---:|---:|
+| Premier League | 15.00% | 57.58% |
+| La Liga | 14.47% | 54.41% |
+| Serie A | 11.92% | 56.18% |
+
+Only 49 of 120 team-seasons have any player in their league's top-10 scorer list. The other 71 score 0%, so the **median is 0% in every league**. The mean and the maximum are the more informative numbers here.
+
+---
+
+## How "reliance" is defined
+
+### 1. Top scorers
+
+Top scorers are ranked **within each competition-season** by goals, using `RANK()`:
+
+```sql
+RANK() OVER (PARTITION BY competition_id, season ORDER BY goals DESC) AS scorer_rank
+-- keep scorer_rank <= 10
+```
+
+**Tie policy:** everyone tied at 10th place is included, so a list can have more than ten players. In this data the Premier League has 11 qualifying players in both seasons; La Liga and Serie A have exactly 10.
+
+### 2. Reliance percentage
+
+For each team, competition and season:
+
+```text
+scorer_reliance_percentage = ROUND(100 × top_10_scorer_goals / goals_for, 2)
+```
+
+- `top_10_scorer_goals`: sum of goals by that team's players who are in the competition's top-10 list (from the `/scorers` endpoint).
+- `goals_for`: the team's total league goals (from the `/standings` endpoint, `TOTAL` table, `REGULAR_SEASON` stage).
+
+Every team in the standings is kept. A team with no qualifying scorer gets `0`. If `goals_for` were 0, the percentage would be `NULL` instead of a division error.
+
+**How to read it:** this is a **share of goals**, a measure of how concentrated a team's scoring is in elite league scorers. It does not measure team quality, and it says nothing about how the team would perform without those players.
+
+---
+
+## Pipeline architecture
 
 ```text
 Football-Data.org API v4
-        |
-        v
-Python ingestion (ingestion/)        -> raw JSON, one row per competition/season
-        |
-        v
-DuckDB  (data/football.duckdb)       -> raw_scorers, raw_standings
-        |
-        v
-dbt staging       stg_scorers, stg_standings
-dbt intermediate  int_top_10_scorers, int_team_top_scorer_goals
-dbt marts         fct_team_scorer_reliance  -> one row per team / competition / season
-                  rpt_most_reliant_teams    -> teams ranked by reliance within each competition/season
+   /v4/competitions/{id}/scorers?season=…&limit=100
+   /v4/competitions/{id}/standings?season=…
+            │
+            ▼
+Python ingestion  (ingestion/)
+   extract.py → rate-limited, retried HTTP calls
+   load.py    → raw JSON upserted into DuckDB
+            │
+            ▼
+DuckDB raw tables (data/football.duckdb)
+   raw_scorers, raw_standings      one JSON document per competition + season
+            │
+            ▼  dbt (modelling/)
+staging        stg_scorers, stg_standings                       (views)
+            │
+intermediate   int_player_season_scoring
+               int_team_season_performance
+               int_ranked_competition_scorers
+               int_team_top_scorer_contributions                (views)
+            │
+marts          dim_competition, dim_season, dim_team, dim_player
+               fct_player_season_scoring
+               fct_team_season_performance
+               fct_team_scorer_reliance
+               rpt_most_reliant_teams                           (tables)
 ```
 
-Raw responses are stored unparsed (one JSON document per competition and season), so models can be changed and re-run without calling the API again.
+The raw responses are stored as complete JSON, so you can rebuild every dbt model without calling the API again.
 
-## Project structure
+---
+
+## Repository layout
 
 ```text
 .
 ├── ingestion/
-│   ├── extract.py              # API client: auth, rate limiting, retries
-│   ├── load.py                 # DuckDB connection, raw tables, idempotent upsert
-│   ├── main.py                 # Entry point: fetch + load all 6 combinations
-│   └── validate_ingestion.py   # Coverage / JSON validity check on raw tables
-├── modelling/                  # dbt project
+│   ├── __init__.py
+│   ├── extract.py               # API client: auth, rate limiting, retries, response checks
+│   ├── load.py                  # DuckDB connection, raw table DDL, transactional upsert
+│   ├── main.py                  # Entry point: loops over competitions × seasons
+│   └── validate_ingestion.py    # Checks all 6 competition-seasons exist and JSON is valid
+├── modelling/                   # dbt project
+│   ├── dbt_project.yml          # Views by default, marts as tables
+│   ├── profiles.yml             # DuckDB connection → ../data/football.duckdb
+│   ├── packages.yml             # dbt-labs/dbt_utils 1.3.0
+│   ├── macros/
+│   │   └── generate_surrogate_key.sql   # Project wrapper around dbt_utils
 │   ├── models/
-│   │   ├── staging/            # sources.yml, stg_scorers, stg_standings
-│   │   ├── intermediate/       # int_top_10_scorers, int_team_top_scorer_goals
-│   │   └── marts/              # fct_team_scorer_reliance (+ .yml), rpt_most_reliant_teams (+ .yml)
-│   ├── tests/                  # singular tests, see "Data quality tests"
-│   ├── profiles.yml            # DuckDB profile (path: ../data/football.duckdb)
-│   └── dbt_project.yml
-├── data/                       # football.duckdb is created here (not committed)
-├── .env.example
+│   │   ├── staging/             # sources.yml + JSON parsing models
+│   │   ├── intermediate/        # Ranking and aggregation logic
+│   │   └── marts/
+│   │       ├── dimensions/      # dim_* models + dimensions.yml (tests)
+│   │       ├── facts/           # fct_* models + facts.yml (tests)
+│   │       └── rpt_most_reliant_teams.sql
+│   └── analyses/                # Ad-hoc check queries (see below)
+├── data/
+│   └── football.duckdb          # Created by ingestion; git-ignored
+├── .env.example                 # Template for the API key
 ├── requirements.txt
 └── README.md
 ```
 
-## Prerequisites
+---
 
-- Python 3.12
-- A free API key from [football-data.org](https://www.football-data.org/client/register). The free tier allows 10 requests per minute.
+## Step-by-step details
 
-## How to run
+### Prerequisites
 
-All commands are run from the repository root unless stated otherwise.
+- **Python 3.12** (the project was developed on 3.12.9)
+- A free **Football-Data.org API key**: register at <https://www.football-data.org/client/register>
+- Internet access to `api.football-data.org` for the ingestion step
 
-### 1. Create a virtual environment and install dependencies
+### 1. Virtual environment and dependencies
 
-macOS / Linux:
+**macOS / Linux**
 
 ```bash
 python -m venv .venv
@@ -80,7 +211,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-Windows (PowerShell):
+**Windows PowerShell**
 
 ```powershell
 python -m venv .venv
@@ -88,153 +219,160 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 2. Configure the API key
+If PowerShell refuses to run the activation script, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again.
 
-macOS / Linux:
+Pinned versions (`requirements.txt`):
 
-```bash
-cp .env.example .env
-```
+| Package | Version |
+|---|---|
+| duckdb | 2.0.1 |
+| requests | 2.34.2 |
+| python-dotenv | 1.2.4 |
+| dbt-core | 1.12.8 |
+| dbt-duckdb | 1.11.1 |
 
-Windows (PowerShell):
+### 2. API key
 
-```powershell
-Copy-Item .env.example .env
-```
+Create `.env` in the repository root (copy it from `.env.example`) and add:
 
-Edit `.env` and set your key:
-
-```text
+```dotenv
 FOOTBALL_DATA_API_KEY=your_api_key_here
 ```
 
-`.env` is gitignored. Never commit it.
+`extract.py` loads this file from the repository root, wherever you start the command. `.env` is git-ignored. **Never commit it or share it.**
 
-### 3. Ingest the data
+### 3. Ingestion: `python -m ingestion.main`
 
-```bash
-python -m ingestion.main
+For each of the 3 competitions × 2 seasons, the script:
+
+1. Calls `/scorers` (with `limit=100`) and `/standings`, for **12 API requests** in total.
+2. Checks that each response is a JSON object containing a `scorers` or `standings` array.
+3. Writes the full response into `raw_scorers` or `raw_standings`. Each table has primary key `(competition_id, season)` and a `fetched_at` UTC timestamp.
+
+Behaviour worth knowing:
+
+- **Rate limiting:** the free tier allows 10 requests per minute, so requests are spaced at least 6.5 s apart. A full run takes roughly 1–2 minutes.
+- **Retries:** up to 4 attempts. On HTTP `429`, the script waits for the `Retry-After` header (60 s if the header is absent). On `500/502/503/504` and network errors, it backs off exponentially (2 s, 4 s, 8 s, …, max 30 s).
+- **Idempotent:** each competition-season is replaced inside a transaction (`DELETE` + `INSERT`), so re-running never creates duplicates. Older snapshots are not kept.
+
+Expected output looks like:
+
+```text
+Processing PL — season 2023
+Loaded <n> scorer records and 20 standings rows.
+...
+Ingestion completed successfully.
+DuckDB file: data/football.duckdb
 ```
 
-This creates `data/football.duckdb` and, for each of the 6 competition/season combinations, fetches the scorers and standings endpoints (12 requests in total) and stores the raw JSON in `raw_scorers` and `raw_standings`.
+### 4. Validate ingestion: `python -m ingestion.validate_ingestion`
 
-- Requests are spaced 6.5 seconds apart to respect the rate limit, so expect roughly 1.5 minutes.
-- Failed requests are retried with backoff, and HTTP 429 responses honour `Retry-After`.
-- Re-running is safe: each competition/season row is replaced inside a transaction.
+This opens the database read-only and checks that:
 
-Optionally check that all expected raw records are present:
+- both raw tables contain exactly the 6 expected `(competition, season)` pairs, with no missing or unexpected pairs
+- every stored response is valid JSON
 
-```bash
-python -m ingestion.validate_ingestion
-```
+It also prints scorer counts per competition-season. If any check fails, it raises an error.
 
-### 4. Run the dbt models and tests
-
-The dbt project uses the `profiles.yml` inside `modelling/`, which points at `../data/football.duckdb`. Run dbt **from the `modelling` directory** so that relative path resolves correctly:
+### 5. dbt: build and test
 
 ```bash
 cd modelling
-dbt run  --profiles-dir .
-dbt test --profiles-dir .
+dbt deps  --profiles-dir .     # install dbt_utils (needed once, or after `dbt clean`)
+dbt debug --profiles-dir .     # optional: confirm the DuckDB connection works
+dbt build --profiles-dir .     # run all models and tests in dependency order
 ```
 
-To browse the generated documentation and lineage graph:
+You can also run the two steps separately: `dbt run --profiles-dir .`, then `dbt test --profiles-dir .`.
+
+**Documentation and lineage graph (optional):**
 
 ```bash
 dbt docs generate --profiles-dir .
-dbt docs serve    --profiles-dir .
+dbt docs serve    --profiles-dir .     # opens http://localhost:8080
 ```
 
-### 5. Look at the result
+### 6. Query the results
 
-Back in the repository root, show the most reliant team in each competition and season:
+**With Python** (from the repository root):
 
-```bash
-python -c "
+```python
 import duckdb
-con = duckdb.connect('data/football.duckdb', read_only=True)
-print(con.sql('''
-    SELECT competition_id, season, team_name, goals_for,
-           top_10_scorer_goals, scorer_reliance_percentage
+
+con = duckdb.connect("data/football.duckdb", read_only=True)
+
+print(con.sql("""
+    SELECT reliance_rank_overall, competition_id, season, team_name,
+           top_10_scorer_goals, goals_for, scorer_reliance_percentage
     FROM rpt_most_reliant_teams
-    WHERE reliance_rank = 1
-    ORDER BY competition_id, season
-''').df().to_string(index=False))
-"
+    ORDER BY reliance_rank_overall
+    LIMIT 10
+"""))
+
+con.close()
 ```
 
-To see the ten most reliant team-seasons across all competitions, query `fct_team_scorer_reliance` and order by `scorer_reliance_percentage DESC LIMIT 10`.
+---
 
 ## Data models
 
-| Model | Layer | Description |
-|---|---|---|
-| `stg_scorers` | staging | One row per scorer per competition/season, parsed from the raw JSON (player, team, goals, assists, matches). |
-| `stg_standings` | staging | One row per team per competition/season from the `TOTAL` / `REGULAR_SEASON` table (goals for/against, points, played). Adds `competition_season_team_key` (`<competition>-<season>-<team_id>`). |
-| `int_top_10_scorers` | intermediate | Ranks players by goals per competition/season with `RANK()` and keeps `scorer_rank <= 10`. |
-| `int_team_top_scorer_goals` | intermediate | Sums qualifying scorers' goals and counts them per team, competition and season. |
-| `fct_team_scorer_reliance` | mart | Joins team goals (standings) to top-scorer goals and computes `scorer_reliance_percentage`. Teams with no qualifying scorer get 0. One row per team, competition and season (120 rows). Takes `competition_season_team_key` from staging. |
-| `rpt_most_reliant_teams` | mart | Ranks all teams by `scorer_reliance_percentage` within each competition/season (`reliance_rank`). Ties share a rank. Filter to `reliance_rank = 1` for the most reliant team in each. |
+| Model | Layer | Materialization | Grain | Purpose |
+|---|---|---|---|---|
+| `stg_scorers` | Staging | view | competition + season + player | Unnests `$.scorers` JSON into typed columns (player, team, goals, assists, matches) |
+| `stg_standings` | Staging | view | competition + season + team | Unnests `$.standings[].table`, keeps only the `TOTAL` / `REGULAR_SEASON` table |
+| `int_player_season_scoring` | Intermediate | view | player + team + competition + season | Standardised player scoring input |
+| `int_team_season_performance` | Intermediate | view | team + competition + season | Standardised standings input |
+| `int_ranked_competition_scorers` | Intermediate | view | qualifying player per competition-season | `RANK()` by goals, keeps rank ≤ 10 including ties |
+| `int_team_top_scorer_contributions` | Intermediate | view | team + competition + season | Sum of goals and count of qualifying scorers per team |
+| `dim_competition` | Mart | table | competition | Distinct competitions |
+| `dim_season` | Mart | table | season | Distinct season start years |
+| `dim_team` | Mart | table | team | One row per `team_id` from scorers and standings |
+| `dim_player` | Mart | table | player | One row per `player_id` seen in scorer data (not a full squad list) |
+| `fct_player_season_scoring` | Mart | table | player + team + competition + season | Player goals, assists, matches |
+| `fct_team_season_performance` | Mart | table | team + competition + season | Position, W/D/L, points, goals for/against |
+| `fct_team_scorer_reliance` | Mart | table | team + competition + season | All teams from standings, left-joined to top-scorer goals; calculates reliance % |
+| `rpt_most_reliant_teams` | Mart | table | team + competition + season | Adds `reliance_rank_in_competition` and `reliance_rank_overall` (`RANK()`, ties share a rank) |
 
-Division by zero is guarded with `NULLIF`.
+The `generate_surrogate_key` macro wraps `dbt_utils.generate_surrogate_key` so that hashed keys can be created from one place in the project.
 
-## Data quality tests
+---
 
-`dbt test` runs 19 tests, all passing:
+## Data quality
 
-**`fct_team_scorer_reliance` (8, defined in the model's `.yml`)**
+### dbt tests (18, all passing in the latest run)
 
-- `not_null` on `competition_id`, `season`, `team_id`, `team_name`, `goals_for`, `scorer_reliance_percentage` and `competition_season_team_key`.
-- `unique` on `competition_season_team_key`, so there is exactly one row per team, competition and season.
+Defined in `models/marts/dimensions/dimensions.yml` and `models/marts/facts/facts.yml`:
 
-**`rpt_most_reliant_teams` (7, defined in the model's `.yml`)**
-
-- `not_null` on `competition_id`, `season`, `reliance_rank`, `team_id` and `scorer_reliance_percentage`.
-- `accepted_values` on `competition_id` (`PL`, `PD`, `SA`) and `season` (`2023`, `2024`).
-
-**Singular tests (4, in `modelling/tests/`)**
-
-| Test | Fails when |
+| Model | Tests |
 |---|---|
-| `assert_20_teams_per_competition_season` | any of the six expected competition/season combinations does not have exactly 20 teams in the mart, including a combination that is missing entirely |
-| `assert_scorer_reliance_valid` | a team's top-scorer goals exceed its total goals, or reliance falls outside 0-100% |
-| `assert_top_scorer_teams_in_mart` | a team with top-scorer goals has no row in the mart for the same competition and season (guards the left join against silently dropping goals) |
-| `assert_rpt_rank_1_per_competition_season` | any expected competition/season has no rank-1 team in `rpt_most_reliant_teams`, or a rank below 1 exists |
+| `dim_team`, `dim_player`, `dim_competition`, `dim_season` | `not_null` + `unique` on the natural key (8 tests) |
+| `fct_player_season_scoring` | `not_null` on `player_id`, `team_id`, `competition_id`, `season` (4 tests) |
+| `fct_team_season_performance` | `not_null` on `team_id`, `competition_id`, `season` (3 tests) |
+| `fct_team_scorer_reliance` | `not_null` on `team_id`, `competition_id`, `season` (3 tests) |
 
-A dbt test passes when its query returns zero rows.
+A test passes when its query returns zero rows.
 
-## Results
+### Ingestion checks
 
-Most reliant team-seasons overall (top scorers' share of team league goals):
+`python -m ingestion.validate_ingestion` covers completeness (all 6 pairs present) and JSON validity.
 
-| Rank | Competition | Season | Team | Top-scorer goals | Team goals | Reliance |
-|---:|---|---:|---|---:|---:|---:|
-| 1 | Premier League | 2024 | Brentford FC | 38 | 66 | 57.58% |
-| 2 | Serie A | 2023 | FC Internazionale Milano | 50 | 89 | 56.18% |
-| 3 | La Liga | 2024 | Club Atlético de Madrid | 37 | 68 | 54.41% |
-| 4 | Premier League | 2024 | Wolverhampton Wanderers FC | 29 | 54 | 53.70% |
-| 5 | Serie A | 2024 | Atalanta BC | 40 | 78 | 51.28% |
+### Analyses (`modelling/analyses/`)
 
-Most reliant team in each competition and season (`rpt_most_reliant_teams`, `reliance_rank = 1`):
+These are ad-hoc sanity checks. dbt compiles them (`dbt compile`) but does not run them, so run them yourself against the database:
 
-| Competition | Season | Team | Reliance |
-|---|---:|---|---:|
-| La Liga | 2023 | Club Atlético de Madrid | 44.29% |
-| La Liga | 2024 | Club Atlético de Madrid | 54.41% |
-| Premier League | 2023 | Manchester City FC | 47.92% |
-| Premier League | 2024 | Brentford FC | 57.58% |
-| Serie A | 2023 | FC Internazionale Milano | 56.18% |
-| Serie A | 2024 | Atalanta BC | 51.28% |
+| File | What it checks | Expected result |
+|---|---|---|
+| `check_duplicate_team_season_records.sql` | Duplicate team-season rows in the fact table | 0 rows |
+| `top_scorer_not_exceeding_team.sql` | Top-scorer goals greater than team goals | 0 rows |
+| `percentage_from_scored_fact_table.sql` | Recomputes reliance % next to the stored value | The two columns match |
+| `reliant_team_per_competition_season.sql` | Rank-1 team per competition-season | 6 rows |
+| `verify_raw_data_standngs.sql` | Lists raw standings loads and `fetched_at` | 6 rows |
+| `verify_raw_data_scorers.sql` | Lists raw Scorers | 6 rows |
 
-Note that reliance is a *share*, not a measure of attacking quality. Teams that score a lot through many players (and so have few players in their league's top 10) score low, while strong teams with several elite scorers can still score high.
+Current state of the data: 6 competition-seasons × 20 teams = **120 rows** in `fct_team_scorer_reliance`, with no duplicates.
 
-## Assumptions and limitations
+---
 
-- Season `2023` means 2023/24 and `2024` means 2024/25, matching the API's `season` parameter.
-- Each scorer's goals are attributed to the team shown for that player in the scorers endpoint.
-- Team totals come from the standings `goalsFor` column. Standings can include own goals credited to a team, which do not appear in any player's scorer tally.
-- The scorers endpoint is requested with `limit=100`, which is more than enough to cover the top 10 plus ties.
-- Ties at the 10th-place cutoff are all included (see Definitions). Using `ROW_NUMBER()` with a tiebreaker, such as assists, would give exactly 10 per competition-season at the cost of an arbitrary choice.
-- `rpt_most_reliant_teams` ranks within each competition/season, not across all competitions. Cross-competition comparisons use `fct_team_scorer_reliance` directly.
-- Re-running ingestion overwrites the stored response for a competition/season, so no history of earlier fetches is kept.
-- API availability, rate limits and data completeness are outside this project's control.
+
+
+

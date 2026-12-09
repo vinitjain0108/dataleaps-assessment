@@ -1,0 +1,7 @@
+# File: modelling/packages.yml
+# Purpose: Tell dbt which external packages this project needs.
+# dbt-utils provides generate_surrogate_key(), which we wrap in our own macro.
+
+packages:
+  - package: dbt-labs/dbt_utils
+    version: 1.3.0

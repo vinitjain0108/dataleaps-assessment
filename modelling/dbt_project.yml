@@ -1,3 +1,4 @@
+
 name: 'modelling'
 version: '1.0.0'
 
@@ -14,7 +15,9 @@ clean-targets:
   - "target"
   - "dbt_packages"
 
-
 models:
   modelling:
     +materialized: view
+
+    marts:
+      +materialized: table

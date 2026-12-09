@@ -18,6 +18,7 @@ modelling/logs/
 
 # dbt generated files
 modelling/target/
+modelling/logs/
 modelling/dbt_packages/
 
 # Operating system files

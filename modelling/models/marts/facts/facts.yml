@@ -1,0 +1,34 @@
+version: 2
+ 
+models:
+  - name: fct_player_season_scoring
+    description: "Player scoring measures at player-team-competition-season grain."
+    columns:
+      - name: player_id
+        tests: [not_null]
+      - name: team_id
+        tests: [not_null]
+      - name: competition_id
+        tests: [not_null]
+      - name: season
+        tests: [not_null]
+ 
+  - name: fct_team_season_performance
+    description: "Team standings measures at team-competition-season grain."
+    columns:
+      - name: team_id
+        tests: [not_null]
+      - name: competition_id
+        tests: [not_null]
+      - name: season
+        tests: [not_null]
+ 
+  - name: fct_team_scorer_reliance
+    description: "Team goals and top-10 scorer contribution used to calculate scorer reliance."
+    columns:
+      - name: team_id
+        tests: [not_null]
+      - name: competition_id
+        tests: [not_null]
+      - name: season
+        tests: [not_null]

@@ -8,7 +8,7 @@ sources:
 
     tables:
       - name: raw_scorers
-        description: Raw top scorer API responses by competition and season.
+        description: Stores the unparsed Football-Data.org scorers response for each competition and season.
 
       - name: raw_standings
-        description: Raw league standings API responses by competition and season.
+        description: Stores the unparsed Football-Data.org standings response for each competition and season.
